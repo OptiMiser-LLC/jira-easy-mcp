@@ -24,6 +24,7 @@ import { validateConfig, getConfig } from './config.js';
 import { info, error as logError } from './logger.js';
 import {
   registerIssueTools,
+  registerAttachmentTools,
   registerCommentTools,
   registerTransitionTools,
   registerProjectTools,
@@ -51,6 +52,7 @@ const server = new McpServer({
 
 // Register all tools
 registerIssueTools(server);
+registerAttachmentTools(server);
 registerCommentTools(server);
 registerTransitionTools(server);
 registerProjectTools(server);

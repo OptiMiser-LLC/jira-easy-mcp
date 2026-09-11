@@ -5,6 +5,7 @@
  */
 
 export { registerIssueTools } from './issues.js';
+export { registerAttachmentTools } from './attachments.js';
 export { registerCommentTools } from './comments.js';
 export { registerTransitionTools } from './transitions.js';
 export { registerProjectTools } from './projects.js';
@@ -17,6 +18,7 @@ export { registerFieldTools } from './fields.js';
 
 // Re-export core functions for direct use
 export { searchIssues, getIssue, createIssue, updateIssue, deleteIssue } from './issues.js';
+export { getIssueImages } from './attachments.js';
 export { addComment, getComments } from './comments.js';
 export { getTransitions, transitionIssue } from './transitions.js';
 export { getAllProjects, getProject, getProjectVersions, createVersion } from './projects.js';

@@ -52,6 +52,13 @@ export class JiraApiException extends Error {
   }
 }
 
+export interface JiraBinaryResponse {
+  data: string;
+  mimeType: string;
+  size: number;
+  url: string;
+}
+
 /**
  * Parse error response from Jira API.
  */
@@ -227,6 +234,111 @@ export const jiraFetch = async <T = unknown>(
   }
 
   throw lastError || new Error('Request failed after retries');
+};
+
+/**
+ * Download a Jira attachment through the same authenticated session used for
+ * REST API calls. Attachment URLs are supplied by Jira's attachment metadata,
+ * but are still restricted to the configured Jira origin and attachment path
+ * to prevent this helper from becoming an arbitrary authenticated URL fetcher.
+ */
+export const jiraDownloadAttachment = async (
+  contentUrl: string,
+  maxBytes: number
+): Promise<JiraBinaryResponse> => {
+  const { baseUrl, timeout, sslVerify } = getConfig();
+  const base = new URL(baseUrl);
+  const url = new URL(contentUrl, `${baseUrl}/`);
+  const contextPath = base.pathname === '/' ? '' : base.pathname.replace(/\/$/, '');
+  const allowedPathPrefix = `${contextPath}/secure/attachment/`;
+
+  if (url.origin !== base.origin || !url.pathname.startsWith(allowedPathPrefix)) {
+    throw new JiraApiException(
+      'Jira returned an attachment URL outside the configured attachment path.',
+      0
+    );
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeout);
+  const fetchOptions: RequestInit & { dispatcher?: unknown } = {
+    method: 'GET',
+    redirect: 'manual',
+    headers: {
+      'Accept': 'image/*',
+      'Authorization': getAuthHeader(),
+    },
+    signal: controller.signal,
+  };
+
+  if (!sslVerify && url.protocol === 'https:') {
+    // @ts-expect-error - Node.js fetch supports agent option
+    fetchOptions.agent = getHttpsAgent();
+  }
+
+  try {
+    logApiRequest('GET', url.toString());
+    const startTime = Date.now();
+    const response = await fetch(url, fetchOptions);
+    logApiResponse('GET', url.toString(), response.status, Date.now() - startTime);
+
+    if (!response.ok) {
+      const errorText = await parseErrorResponse(response);
+      throw new JiraApiException(
+        `Could not download Jira attachment (${response.status}): ${errorText}`,
+        response.status
+      );
+    }
+
+    const declaredSize = Number(response.headers.get('content-length') || 0);
+    if (declaredSize > maxBytes) {
+      throw new JiraApiException(
+        `Jira attachment is ${declaredSize} bytes; the limit is ${maxBytes} bytes.`,
+        0
+      );
+    }
+    if (!response.body) {
+      throw new JiraApiException('Jira attachment response had no body.', 0);
+    }
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    let readResult = await reader.read();
+
+    while (!readResult.done) {
+      const { value } = readResult;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new JiraApiException(
+          `Jira attachment exceeded the ${maxBytes}-byte limit while downloading.`,
+          0
+        );
+      }
+      chunks.push(value);
+      readResult = await reader.read();
+    }
+
+    const buffer = Buffer.concat(chunks.map(chunk => Buffer.from(chunk)), size);
+    const mimeType = (response.headers.get('content-type') || 'application/octet-stream')
+      .split(';')[0]
+      .trim();
+
+    return {
+      data: buffer.toString('base64'),
+      mimeType,
+      size,
+      url: url.toString(),
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new JiraApiException(`Attachment download timed out after ${timeout}ms`, 0);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 };
 
 /**

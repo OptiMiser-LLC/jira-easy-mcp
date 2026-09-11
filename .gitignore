@@ -26,3 +26,10 @@ pnpm-debug.log*
 
 # Browser data (for local development)
 .jira-easy-mcp-browser-data/
+# Added by code-review-graph
+.code-review-graph/
+
+# Agent AI Related 
+.agents/
+.tokensave/
+AGENTS.md
