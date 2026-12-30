@@ -223,7 +223,7 @@ export const jiraFetch = async <T = unknown>(
       // Handle network errors (retryable)
       if (err instanceof TypeError && attempt < retryCount) {
         const delay = calculateBackoff(attempt, retryDelay);
-        logRetry(attempt + 1, retryCount, err.message, delay);
+        logRetry(attempt + 1, retryCount, 'network error', delay);
         await sleep(delay);
         lastError = err;
         continue;
@@ -246,6 +246,34 @@ export const jiraDownloadAttachment = async (
   contentUrl: string,
   maxBytes: number
 ): Promise<JiraBinaryResponse> => {
+  const { bytes, contentType, url } = await downloadAttachmentBytes(contentUrl, maxBytes, { kind: 'image' });
+  return {
+    data: bytes.toString('base64'),
+    mimeType: contentType.split(';')[0].trim(),
+    size: bytes.length,
+    url,
+  };
+};
+
+export const downloadAttachmentBytes = async (
+  contentUrl: string,
+  maxBytes: number,
+  request: { kind: 'image' } | { kind: 'text'; attachmentId: string }
+): Promise<{ bytes: Buffer; contentType: string; url: string }> => {
+  const chunks: Uint8Array[] = [];
+  const { size, contentType, url } = await streamAttachment(contentUrl, maxBytes, request, chunk => {
+    chunks.push(chunk);
+  });
+  return { bytes: Buffer.concat(chunks, size), contentType, url };
+};
+
+/** Await the destination on each bounded chunk so disk downloads never buffer the whole file. */
+export const streamAttachment = async (
+  contentUrl: string,
+  maxBytes: number,
+  request: { kind: 'image' } | { kind: 'text' | 'binary'; attachmentId: string },
+  write: (chunk: Uint8Array) => void | Promise<void>
+): Promise<{ size: number; contentType: string; url: string }> => {
   const { baseUrl, timeout, sslVerify } = getConfig();
   const base = new URL(baseUrl);
   const url = new URL(contentUrl, `${baseUrl}/`);
@@ -259,13 +287,25 @@ export const jiraDownloadAttachment = async (
     );
   }
 
+  if (request.kind !== 'image') {
+    const [id, filename, ...extra] = url.pathname.slice(allowedPathPrefix.length).split('/');
+    if (id !== request.attachmentId || !filename || extra.length || /%(?:2f|5c)/i.test(filename)
+      || url.username || url.password || url.search || url.hash) {
+      throw new JiraApiException('Invalid Jira attachment URL.', 0);
+    }
+  }
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeout);
   const fetchOptions: RequestInit & { dispatcher?: unknown } = {
     method: 'GET',
     redirect: 'manual',
     headers: {
-      'Accept': 'image/*',
+      'Accept': {
+        image: 'image/*',
+        text: 'text/*, application/json, application/octet-stream',
+        binary: '*/*',
+      }[request.kind],
       'Authorization': getAuthHeader(),
     },
     signal: controller.signal,
@@ -277,24 +317,26 @@ export const jiraDownloadAttachment = async (
   }
 
   try {
-    logApiRequest('GET', url.toString());
+    const logPath = request.kind === 'image' ? url.toString() : `${allowedPathPrefix}${request.attachmentId}`;
+    logApiRequest('GET', logPath);
     const startTime = Date.now();
     const response = await fetch(url, fetchOptions);
-    logApiResponse('GET', url.toString(), response.status, Date.now() - startTime);
+    logApiResponse('GET', logPath, response.status, Date.now() - startTime);
 
-    if (!response.ok) {
-      const errorText = await parseErrorResponse(response);
+    if (!response.ok || (request.kind !== 'image' && response.status !== 200)) {
+      await response.body?.cancel();
       throw new JiraApiException(
-        `Could not download Jira attachment (${response.status}): ${errorText}`,
+        `Could not download Jira attachment (${response.status}).`,
         response.status
       );
     }
 
     const declaredSize = Number(response.headers.get('content-length') || 0);
     if (declaredSize > maxBytes) {
+      await response.body?.cancel();
       throw new JiraApiException(
         `Jira attachment is ${declaredSize} bytes; the limit is ${maxBytes} bytes.`,
-        0
+        413
       );
     }
     if (!response.body) {
@@ -302,7 +344,6 @@ export const jiraDownloadAttachment = async (
     }
 
     const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
     let size = 0;
     let readResult = await reader.read();
 
@@ -313,25 +354,20 @@ export const jiraDownloadAttachment = async (
         await reader.cancel();
         throw new JiraApiException(
           `Jira attachment exceeded the ${maxBytes}-byte limit while downloading.`,
-          0
+          413
         );
       }
-      chunks.push(value);
+      await write(value);
       readResult = await reader.read();
     }
 
-    const buffer = Buffer.concat(chunks.map(chunk => Buffer.from(chunk)), size);
-    const mimeType = (response.headers.get('content-type') || 'application/octet-stream')
-      .split(';')[0]
-      .trim();
-
     return {
-      data: buffer.toString('base64'),
-      mimeType,
       size,
+      contentType: response.headers.get('content-type') || 'application/octet-stream',
       url: url.toString(),
     };
   } catch (err) {
+    controller.abort();
     if (err instanceof Error && err.name === 'AbortError') {
       throw new JiraApiException(`Attachment download timed out after ${timeout}ms`, 0);
     }

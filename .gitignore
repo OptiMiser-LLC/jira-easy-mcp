@@ -32,4 +32,3 @@ pnpm-debug.log*
 # Agent AI Related 
 .agents/
 .tokensave/
-AGENTS.md
