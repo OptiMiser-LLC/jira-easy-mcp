@@ -18,7 +18,7 @@ export { registerFieldTools } from './fields.js';
 
 // Re-export core functions for direct use
 export { searchIssues, getIssue, createIssue, updateIssue, deleteIssue } from './issues.js';
-export { getIssueImages } from './attachments.js';
+export { downloadAttachment, getAttachmentText, getIssueImages } from './attachments.js';
 export { addComment, getComments } from './comments.js';
 export { getTransitions, transitionIssue } from './transitions.js';
 export { getAllProjects, getProject, getProjectVersions, createVersion } from './projects.js';
